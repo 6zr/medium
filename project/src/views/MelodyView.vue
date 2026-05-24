@@ -29,6 +29,12 @@
                         <span class="font-weight-bold ml-1">演奏</span>
                     </v-btn>
                 </v-col>
+                <v-col cols="12" sm="4" class="py-1">
+                    <v-btn small block outlined color="success" :to="{ path: '/editor', query: $route.query }">
+                        <v-icon small>mdi-pencil</v-icon>
+                        <span class="font-weight-bold ml-1">編集</span>
+                    </v-btn>
+                </v-col>
             </v-row>
         </v-card-text>
 

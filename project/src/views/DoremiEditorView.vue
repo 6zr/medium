@@ -46,7 +46,10 @@
             <!-- Grid Rows -->
             <div v-for="(pitch, pIdx) in reversedPitches" :key="pitch.note" class="pitch-row">
               <div class="pitch-label" :class="{ 'is-sharp': pitch.isSharp }">
-                {{ pitch.label }}
+                <span>{{ pitch.label }}</span>
+                <v-btn icon x-small class="clear-row-btn" @click.stop="clearRow(allPitches.length - 1 - pIdx)">
+                  <v-icon x-small color="grey lighten-1">mdi-close-circle-outline</v-icon>
+                </v-btn>
               </div>
               <div
                 v-for="stepIdx in totalSteps"
@@ -76,7 +79,7 @@
           append-icon="mdi-content-copy"
           @click:append="copyToClipboard"
         ></v-text-field>
-        <v-btn color="secondary" class="ml-2" :to="{ path: '/melody', query: { q: doremiString } }">
+        <v-btn color="secondary" class="ml-2" :to="{ path: '/melody', query: { ...$route.query, q: doremiString } }">
           演奏ページで開く
         </v-btn>
       </v-card-actions>
@@ -85,7 +88,7 @@
 </template>
 
 <script lang="ts">
-import { Component, Vue } from 'vue-property-decorator';
+import { Component, Vue, Watch } from 'vue-property-decorator';
 import * as Tone from 'tone';
 
 interface PitchInfo {
@@ -102,8 +105,65 @@ export default class DoremiEditorView extends Vue {
   currentStep = -1;
   isPlaying = false;
   isRepeat = false;
+  lastEditedStep: number | null = null;
+  lastEditedPitch: number | null = null;
   synth: Tone.Synth | null = null;
   loop: Tone.Loop | null = null;
+
+  @Watch('$route.query.q', { immediate: true })
+  onQueryChange(q: any) {
+    if (typeof q === 'string' && q !== '' && q !== this.doremiString) {
+      this.loadFromString(q);
+    }
+  }
+
+  loadFromString(score: string) {
+    const hankakuMap: { [key: string]: string } = {
+      'ﾄﾞ': 'ド', 'ﾚ': 'レ', 'ﾐ': 'ミ', 'ﾌｧ': 'ファ', 'ｿ': 'ソ', 'ﾗ': 'ラ', 'ｼ': 'シ', 'ﾓ': 'モ', ',': '・'
+    };
+    const separetor = '/';
+    const str = score.replaceAll(/(ド|レ|ミ|ファ|ソ|ラ|シ|モ|ﾄﾞ|ﾚ|ﾐ|ﾌｧ|ｿ|ﾗ|ｼ|ﾓ|・|,)/g, `${separetor}$1`);
+    const arr = str.split(separetor).filter(x => x !== '');
+
+    const joined = [
+      'ド', 'レ', 'ミ', 'ファ', 'ソ', 'ラ', 'シ', 'モ', '・',
+      'ﾄﾞ', 'ﾚ', 'ﾐ', 'ﾌｧ', 'ｿ', 'ﾗ', 'ｼ', 'ﾓ', ','].join('|');
+    const regExp = new RegExp(`^(${joined})(\\*)?([↑↓]+)?`);
+
+    const newGrid: (number | null)[] = new Array(this.totalSteps).fill(null);
+    let currentStepIdx = 0;
+
+    arr.forEach(x => {
+      if (currentStepIdx >= this.totalSteps) return;
+
+      const hit = x.match(regExp);
+      if (!hit) return;
+
+      const char = hit[1];
+      const isHankaku = Object.keys(hankakuMap).includes(char);
+      const baseChar = isHankaku ? hankakuMap[char] : char;
+      const sharp = hit[2] || '';
+      const octave = hit[3] || '';
+      const extraLen = (x.match(/ー/g) || []).length * 2 + (x.match(/ｰ/g) || []).length * 1;
+      const baseLen = isHankaku ? 1 : 2;
+      const totalLen = baseLen + extraLen;
+
+      if (baseChar !== '・') {
+        const fullLabel = `${baseChar}${sharp}${octave}`;
+        const pitchIdx = this.allPitches.findIndex(p => p.label === fullLabel);
+        if (pitchIdx !== -1) {
+          for (let i = 0; i < totalLen; i++) {
+            if (currentStepIdx + i < this.totalSteps) {
+              newGrid[currentStepIdx + i] = pitchIdx;
+            }
+          }
+        }
+      }
+      currentStepIdx += totalLen;
+    });
+
+    this.grid = newGrid;
+  }
 
   allPitches: PitchInfo[] = [
     { note: 'C3', label: 'ド↓', isSharp: false },
@@ -168,20 +228,17 @@ export default class DoremiEditorView extends Vue {
         result += hankakuBase + decorations;
       } else {
         // 2マス以上
-        // 偶数か奇数かでベースを決める
         if (count % 2 === 0) {
-          // 2, 4, 6... マス: 全角ベース + 長音
           result += baseLabel + decorations;
           for (let j = 0; j < (count / 2) - 1; j++) {
             result += 'ー';
           }
         } else {
-          // 3, 5, 7... マス: 全角ベース + 長音 + 半角長音
           result += baseLabel + decorations;
           for (let j = 0; j < Math.floor(count / 2) - 1; j++) {
             result += 'ー';
           }
-          result += 'ｰ'; // 最後の0.5分を半角長音で補う
+          result += 'ｰ';
         }
       }
       i += count;
@@ -192,6 +249,7 @@ export default class DoremiEditorView extends Vue {
   mounted() {
     this.synth = new Tone.Synth().toDestination();
     Tone.Transport.bpm.value = this.bpm;
+    window.addEventListener('keydown', this.handleKeyDown);
   }
 
   beforeDestroy() {
@@ -199,14 +257,43 @@ export default class DoremiEditorView extends Vue {
     if (this.synth) {
       this.synth.dispose();
     }
+    window.removeEventListener('keydown', this.handleKeyDown);
+  }
+
+  handleKeyDown(e: KeyboardEvent) {
+    if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
+      return;
+    }
+    if (this.lastEditedStep === null || this.lastEditedPitch === null) {
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      const nextStep = this.lastEditedStep + 1;
+      if (nextStep < this.totalSteps) {
+        this.$set(this.grid, nextStep, this.lastEditedPitch);
+        this.lastEditedStep = nextStep;
+        e.preventDefault();
+      }
+    } else if (e.key === 'ArrowLeft') {
+      if (this.grid[this.lastEditedStep] === this.lastEditedPitch) {
+        this.$set(this.grid, this.lastEditedStep, null);
+        if (this.lastEditedStep > 0) {
+          this.lastEditedStep--;
+        }
+        e.preventDefault();
+      }
+    }
   }
 
   toggleNote(step: number, pitchIdx: number) {
     if (this.grid[step] === pitchIdx) {
       this.$set(this.grid, step, null);
+      this.lastEditedStep = null;
+      this.lastEditedPitch = null;
     } else {
       this.$set(this.grid, step, pitchIdx);
-      // 音を確認
+      this.lastEditedStep = step;
+      this.lastEditedPitch = pitchIdx;
       if (this.synth) {
         this.synth.triggerAttackRelease(this.allPitches[pitchIdx].note, '16n');
       }
@@ -222,31 +309,32 @@ export default class DoremiEditorView extends Vue {
   }
 
   async start() {
+    // 再生開始時にURLを現在のメロディで更新
+    if (this.$route.query.q !== this.doremiString) {
+      this.$router.replace({
+        query: { ...this.$route.query, q: this.doremiString }
+      }).catch(() => {});
+    }
+
     await Tone.start();
     this.currentStep = -1;
     
     this.loop = new Tone.Loop((time) => {
       const lastStep = this.currentStep;
       this.currentStep++;
-
-      // 終端に達した時の処理
       if (this.currentStep >= this.totalSteps) {
         if (this.isRepeat) {
           this.currentStep = 0;
         } else {
-          // リピートオフの場合は停止
           Tone.Draw.schedule(() => {
             this.stop();
           }, time);
           return;
         }
       }
-      
       const currentPitchIdx = this.grid[this.currentStep];
       const prevPitchIdx = lastStep >= 0 && lastStep < this.totalSteps ? this.grid[lastStep] : null;
-
       if (currentPitchIdx !== null && this.synth) {
-        // 音が変わった場合、または(リピート時の)開始点の場合はトリガー
         if (currentPitchIdx !== prevPitchIdx || this.currentStep === 0) {
           this.synth.triggerAttackRelease(this.allPitches[currentPitchIdx].note, '8n', time);
         }
@@ -272,13 +360,25 @@ export default class DoremiEditorView extends Vue {
     this.grid = new Array(this.totalSteps).fill(null);
   }
 
+  clearRow(pitchIdx: number) {
+    for (let i = 0; i < this.totalSteps; i++) {
+      if (this.grid[i] === pitchIdx) {
+        this.$set(this.grid, i, null);
+      }
+    }
+    // フォーカスもリセット
+    if (this.lastEditedPitch === pitchIdx) {
+      this.lastEditedStep = null;
+      this.lastEditedPitch = null;
+    }
+  }
+
   updateBpm() {
     Tone.Transport.bpm.value = this.bpm;
   }
 
   copyToClipboard() {
     navigator.clipboard.writeText(this.doremiString).then(() => {
-      // 本来はSnackbarなどで通知したいが、まずは簡易的に
       alert('コピーしました');
     });
   }
@@ -351,6 +451,17 @@ export default class DoremiEditorView extends Vue {
 .pitch-label.is-sharp {
   background: #f0f0f0;
   color: #666;
+}
+
+.clear-row-btn {
+  position: absolute;
+  right: 2px;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.pitch-row:hover .clear-row-btn {
+  opacity: 1;
 }
 
 .grid-cell {
