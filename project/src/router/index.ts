@@ -5,6 +5,7 @@ import HomeView from '../views/HomeView.vue';
 import MelodyView from '../views/MelodyView.vue';
 import GotchaView from '../views/GotchaView.vue';
 import NeoPoseView from '../views/NeoPoseView.vue';
+import DoremiEditorView from '../views/DoremiEditorView.vue';
 
 Vue.use(VueRouter)
 
@@ -16,6 +17,10 @@ const routes: Array<RouteConfig> = [
   {
     path: '/melody',
     component: MelodyView,
+  },
+  {
+    path: '/editor',
+    component: DoremiEditorView,
   },
   {
     path: '/gotcha',
