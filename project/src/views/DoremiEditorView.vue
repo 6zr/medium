@@ -52,17 +52,17 @@
                 </v-btn>
               </div>
               <div
-                v-for="stepIdx in totalSteps"
-                :key="`cell-${pIdx}-${stepIdx}`"
-                class="grid-cell"
-                :class="{
-                  'is-active': grid[stepIdx - 1] === (allPitches.length - 1 - pIdx),
-                  'is-playing': currentStep === (stepIdx - 1),
-                  'measure-start': (stepIdx - 1) % 4 === 0
-                }"
-                @click="toggleNote(stepIdx - 1, allPitches.length - 1 - pIdx)"
-              ></div>
-            </div>
+              v-for="stepIdx in totalSteps"
+              :key="`cell-${pIdx}-${stepIdx}`"
+              class="grid-cell"
+              :class="{
+                'is-active': grid[stepIdx - 1] === (allPitches.length - 1 - pIdx),
+                'is-playing': currentStep === (stepIdx - 1),
+                'measure-start': (stepIdx - 1) % 4 === 0,
+                'is-sharp': pitch.isSharp
+              }"
+              @click="toggleNote(stepIdx - 1, allPitches.length - 1 - pIdx)"
+              ></div>            </div>
           </div>
         </div>
       </div>
@@ -469,6 +469,10 @@ export default class DoremiEditorView extends Vue {
   flex-shrink: 0;
   border-right: 1px solid #eee;
   cursor: pointer;
+}
+
+.grid-cell.is-sharp {
+  background: #ececec;
 }
 
 .grid-cell:hover {
