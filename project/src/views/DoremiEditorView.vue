@@ -99,9 +99,9 @@ interface PitchInfo {
 
 @Component
 export default class DoremiEditorView extends Vue {
-  totalSteps = 32;
+  totalSteps = 64;
   bpm = 240;
-  grid: (number | null)[] = new Array(32).fill(null);
+  grid: (number | null)[] = new Array(64).fill(null);
   currentStep = -1;
   isPlaying = false;
   isRepeat = false;
