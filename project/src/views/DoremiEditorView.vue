@@ -370,7 +370,9 @@ export default class DoremiEditorView extends Vue {
   }
 
   clearGrid() {
-    this.grid = new Array(this.totalSteps).fill(null);
+    if (window.confirm('全てのノートを削除してもよろしいですか？')) {
+      this.grid = new Array(this.totalSteps).fill(null);
+    }
   }
 
   clearRow(pitchIdx: number) {
