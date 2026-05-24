@@ -200,45 +200,58 @@ export default class DoremiEditorView extends Vue {
 
   get doremiString() {
     const hankakuMap: { [key: string]: string } = {
-      'ド': 'ﾄﾞ', 'レ': 'ﾚ', 'ミ': 'ﾐ', 'ファ': 'ﾌｧ', 'ソ': 'ｿ', 'ラ': 'ﾗ', 'シ': 'ｼ', 'モ': 'ﾓ'
+      'ド': 'ﾄﾞ', 'レ': 'ﾚ', 'ミ': 'ﾐ', 'ファ': 'ﾌｧ', 'ソ': 'ｿ', 'ラ': 'ﾗ', 'シ': 'ｼ', 'モ': 'ﾓ', '・': ','
     };
 
     let result = '';
     let i = 0;
     while (i < this.totalSteps) {
       const pitchIdx = this.grid[i];
-      if (pitchIdx === null) {
-        result += '・';
-        i++;
-        continue;
-      }
-
-      const pitch = this.allPitches[pitchIdx];
       let count = 1;
       while (i + count < this.totalSteps && this.grid[i + count] === pitchIdx) {
         count++;
       }
 
-      const baseLabel = pitch.label.replace(/[*↑↓]/g, '');
-      const decorations = pitch.label.substring(baseLabel.length);
-      const hankakuBase = hankakuMap[baseLabel] || baseLabel;
-
-      if (count === 1) {
-        // 1マスだけ = 16分音符（半角）
-        result += hankakuBase + decorations;
-      } else {
-        // 2マス以上
-        if (count % 2 === 0) {
-          result += baseLabel + decorations;
-          for (let j = 0; j < (count / 2) - 1; j++) {
-            result += 'ー';
-          }
+      if (pitchIdx === null) {
+        // 休符の処理
+        if (count === 1) {
+          result += ',';
         } else {
-          result += baseLabel + decorations;
-          for (let j = 0; j < Math.floor(count / 2) - 1; j++) {
-            result += 'ー';
+          if (count % 2 === 0) {
+            result += '・';
+            for (let j = 0; j < (count / 2) - 1; j++) {
+              result += 'ー';
+            }
+          } else {
+            result += '・';
+            for (let j = 0; j < Math.floor(count / 2) - 1; j++) {
+              result += 'ー';
+            }
+            result += 'ｰ';
           }
-          result += 'ｰ';
+        }
+      } else {
+        // ノートの処理
+        const pitch = this.allPitches[pitchIdx];
+        const baseLabel = pitch.label.replace(/[*↑↓]/g, '');
+        const decorations = pitch.label.substring(baseLabel.length);
+        const hankakuBase = hankakuMap[baseLabel] || baseLabel;
+
+        if (count === 1) {
+          result += hankakuBase + decorations;
+        } else {
+          if (count % 2 === 0) {
+            result += baseLabel + decorations;
+            for (let j = 0; j < (count / 2) - 1; j++) {
+              result += 'ー';
+            }
+          } else {
+            result += baseLabel + decorations;
+            for (let j = 0; j < Math.floor(count / 2) - 1; j++) {
+              result += 'ー';
+            }
+            result += 'ｰ';
+          }
         }
       }
       i += count;
