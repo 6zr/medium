@@ -167,15 +167,21 @@ export default class DoremiEditorView extends Vue {
         // 1マスだけ = 16分音符（半角）
         result += hankakuBase + decorations;
       } else {
-        // 2マス以上 = 8分音符（全角）ベース
-        result += baseLabel + decorations;
-        // 2マスごとに長音「ー」を追加
-        for (let j = 0; j < Math.floor((count - 2) / 2); j++) {
-          result += 'ー';
-        }
-        // 奇数マスの場合は最後に16分音符（半角）を足す
-        if (count > 1 && count % 2 !== 0) {
-          result += hankakuBase + decorations;
+        // 2マス以上
+        // 偶数か奇数かでベースを決める
+        if (count % 2 === 0) {
+          // 2, 4, 6... マス: 全角ベース + 長音
+          result += baseLabel + decorations;
+          for (let j = 0; j < (count / 2) - 1; j++) {
+            result += 'ー';
+          }
+        } else {
+          // 3, 5, 7... マス: 全角ベース + 長音 + 半角長音
+          result += baseLabel + decorations;
+          for (let j = 0; j < Math.floor(count / 2) - 1; j++) {
+            result += 'ー';
+          }
+          result += 'ｰ'; // 最後の0.5分を半角長音で補う
         }
       }
       i += count;

@@ -180,10 +180,13 @@ const ChordList: Chord[] = [
 const lenList = [
     { len: 0.5, value: '16n' },
     { len: 1, value: '8n' },
+    { len: 1.5, value: '8n.' },
     { len: 2, value: '4n' },
     { len: 3, value: '4n.' },
     { len: 4, value: '2n' },
     { len: 5, value: '1n' },
+    { len: 6, value: '2n.' },
+    { len: 8, value: '1n' },
 ];
 const hankaku: {
     [key: string]: string,
@@ -553,7 +556,8 @@ export default class extends Vue {
                 const character = isHankaku ? hankaku[hit![1]] : hit![1];
                 const sharp = hit![2] === '*';
                 const octaveArrows = hit![3] || '';
-                const len = isHankaku ? 0.5 : (x.match(/ー/g) || []).length +1;
+                const extraLen = (x.match(/ー/g) || []).length * 1.0 + (x.match(/ｰ/g) || []).length * 0.5;
+                const len = (isHankaku ? 0.5 : 1.0) + extraLen;
                 return { character, sharp, octaveArrows, len };
             })
         ;
