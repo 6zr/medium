@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pose Viewer</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+  <!-- CDNからThree.jsとGLTFLoaderを読み込む -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!--
+  ==============================================================================
+  Pose Viewer - URLクエリパラメータ仕様
+  ==============================================================================
+  URLの末尾に `?パラメータ名=値&...` の形式で指定してポーズとカメラを制御します。
+  すべてのパラメータは省略可能で、省略時はデフォルト値が適用されます。
+
+  ■ 使用例:
+    pose-viewer.html?model=neo.glb&tilt=15&rArm=80&lArm=20&rot=30&zoom=2.5
+
+  ------------------------------------------------------------------------------
+  1. モデル・パス指定
+  ------------------------------------------------------------------------------
+  - model (string)
+      読み込むGLBファイル名。ディレクトリ区切り文字を含む場合はファイル名のみ抽出されます。
+      例: neo.glb / abema_proto.glb / bear_claude.glb / tonakai.glb
+      デフォルト: 'neo.glb'
+
+  - basePath (string)
+      GLBファイルが配置されているベースディレクトリパス（末尾スラッシュあり）。
+      デフォルト: './resources/glb/'
+
+  ------------------------------------------------------------------------------
+  2. ボディポーズ制御（単位: 度 / deg）
+     ※数値は初期ボーン回転角（initialRotation）に対する加算値です。
+     ※推奨範囲は元のPose Editorのスライダーレンジに基づきますが、範囲外の数値も受け付けます。
+  ------------------------------------------------------------------------------
+  - tilt (number)
+      首の傾き（ボーン003 / Z軸回転）。正の値で傾き。
+      推奨範囲: -45 ～ 45 / デフォルト: 0
+
+  - rArm (number)
+      右腕上げ（ボーン006R / Z軸回転）。正の値で腕を上げる。
+      推奨範囲: -30 ～ 110 / デフォルト: 0
+
+  - lArm (number)
+      左腕上げ（ボーン006L / Z軸回転）。正の値で腕を上げる（内部で符号反転して適用）。
+      推奨範囲: -30 ～ 110 / デフォルト: 0
+
+  - rLeg (number)
+      右足の前後振り（ボーン009R / X軸回転）。
+      推奨範囲: -40 ～ 40 / デフォルト: 0
+
+  - lLeg (number)
+      左足の前後振り（ボーン009L / X軸回転）。
+      推奨範囲: -40 ～ 40 / デフォルト: 0
+
+  - lean (number)
+      前後のしなり・前傾/後傾（ボーン002に0.6倍、ボーン001に0.4倍をX軸回転として分配）。
+      推奨範囲: -30 ～ 30 / デフォルト: 0
+
+  - sideTilt (number)
+      左右の傾き（ボーン001のZ軸回転、およびモデル全体のZ軸回転・X/Y位置の微補正に連動）。
+      推奨範囲: -20 ～ 20 / デフォルト: 0
+
+  ------------------------------------------------------------------------------
+  3. カメラ・全体配置制御
+  ------------------------------------------------------------------------------
+  - rot (number)
+      モデル全体の水平回転（Y軸回転 / 単位: 度）。0が正面、180が背面。
+      推奨範囲: 0 ～ 360 / デフォルト: 0
+
+  - zoom (number)
+      カメラのZ軸距離（モデルからの距離）。数値が小さいほどアップ、大きいほど引き。
+      未指定時はモデルのバウンディングボックスから画面に収まる最適距離を自動計算します。
+      推奨範囲: 0.5 ～ 10.0（モデルサイズに依存） / デフォルト: 自動フィット値
+
+  - cameraY (number)
+      カメラ高さのオフセット（自動計算された基準カメラ高さ `モデル高さ * 0.6` への加算値）。
+      推奨範囲: -2.0 ～ 2.0 / デフォルト: 0
+
+  - targetY (number)
+      カメラ注視点（lookAt）の高さオフセット（基準注視点 `モデル高さ * 0.55` への加算値）。
+      顔をアップにしたい場合は正の値、足元を見たい場合は負の値を指定します。
+      推奨範囲: -2.0 ～ 2.0 / デフォルト: 0
+
+  ------------------------------------------------------------------------------
+  4. 外部連携用グローバルフラグ
+  ------------------------------------------------------------------------------
+  - window.renderDone (boolean)
+      モデルのロード・ポーズ適用・初回レンダリングが完了すると `true` になります。
+      Playwright / Puppeteer 等でスクリーンショットや toDataURL() を撮る際の待機条件に使用できます。
+  ==============================================================================
+  -->
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    // --- 1. URLパラメータの取得 ---
+    const query = new URLSearchParams(window.location.search);
+
+    /**
+     * クエリパラメータを浮動小数点数として取得するヘルパー
+     * 未指定や数値変換不可（NaN）の場合は fallback を返す
+     */
+    const getNum = (key, fallback = 0) => {
+      const val = parseFloat(query.get(key));
+      return Number.isFinite(val) ? val : fallback;
+    };
+
+    const modelFile = query.get('model') || 'neo.glb';
+    const basePath = query.get('basePath') || './resources/glb/';
+
+    const params = {
+      // ボディポーズ（deg）
+      tilt:     getNum('tilt', 0),     // 首の傾き (-45 ~ 45)
+      rArm:     getNum('rArm', 0),     // 右腕上げ (-30 ~ 110)
+      lArm:     getNum('lArm', 0),     // 左腕上げ (-30 ~ 110)
+      rLeg:     getNum('rLeg', 0),     // 右足 (-40 ~ 40)
+      lLeg:     getNum('lLeg', 0),     // 左足 (-40 ~ 40)
+      lean:     getNum('lean', 0),     // 前後のしなり (-30 ~ 30)
+      sideTilt: getNum('sideTilt', 0), // 左右の傾き (-20 ~ 20)
+
+      // カメラ・全体配置
+      rot:      getNum('rot', 0),      // 全体回転 deg (0 ~ 360)
+      zoom:     query.has('zoom') ? getNum('zoom') : null, // カメラ距離（null時はモデルサイズから自動算出）
+      cameraY:  getNum('cameraY', 0),  // カメラ高さオフセット
+      targetY:  getNum('targetY', 0)   // 注視点高さオフセット
+    };
+
+    // --- 2. シーン・レンダラー（背景透過）・カメラ初期化 ---
+    const scene = new THREE.Scene();
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true // canvas.toDataURL() での画像化に対応
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setClearColor(0x000000, 0); // 背景完全透過
+    document.body.appendChild(renderer.domElement);
+
+    const camera = new THREE.PerspectiveCamera(
+      45,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      1000
+    );
+
+    // --- 3. ライティング（元の4灯構成を維持） ---
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x3d4452, 0.75);
+    scene.add(hemiLight);
+
+    const mainLight = new THREE.DirectionalLight(0xffffff, 0.85);
+    mainLight.position.set(2, 4, 3);
+    scene.add(mainLight);
+
+    const rimLight = new THREE.DirectionalLight(0x8cd3ff, 0.75);
+    rimLight.position.set(-2, 3, -3);
+    scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
+    fillLight.position.set(-2, 1, 2);
+    scene.add(fillLight);
+
+    // --- 4. 状態保持用変数 ---
+    let loadedModel = null;
+    const baseModelOffset = new THREE.Vector3(0, 0, 0);
+    let baseTargetHeight = 0.6;
+    let baseCameraHeight = 0.7;
+
+    // --- 5. ポーズ＆カメラ適用関数 ---
+    const toRad = (deg) => deg * (Math.PI / 180);
+
+    function applyPoseAndRender() {
+      if (!loadedModel) return;
+
+      // ボーン回転の適用（ボーン名からドットを除去して正規化比較）
+      loadedModel.traverse((obj) => {
+        if (obj.isBone && obj.userData.initRotation) {
+          obj.rotation.copy(obj.userData.initRotation);
+
+          const normName = obj.name.replace(/\./g, '');
+          if (normName === 'ボーン003') obj.rotation.z += toRad(params.tilt);
+          if (normName === 'ボーン006R') obj.rotation.z += toRad(params.rArm);
+          if (normName === 'ボーン006L') obj.rotation.z += toRad(-params.lArm);
+          if (normName === 'ボーン009R') obj.rotation.x += toRad(params.rLeg);
+          if (normName === 'ボーン009L') obj.rotation.x += toRad(params.lLeg);
+          if (normName === 'ボーン002') obj.rotation.x += toRad(params.lean * 0.6);
+          if (normName === 'ボーン001') {
+            obj.rotation.x += toRad(params.lean * 0.4);
+            obj.rotation.z += toRad(params.sideTilt);
+          }
+        }
+      });
+
+      // モデル全体の向き・位置補正
+      loadedModel.rotation.y = toRad(params.rot);
+      loadedModel.rotation.z = toRad(params.sideTilt);
+      loadedModel.position.x = baseModelOffset.x + (toRad(params.sideTilt) * -0.5);
+      loadedModel.position.y = baseModelOffset.y + (Math.abs(params.sideTilt) * 0.02);
+      loadedModel.position.z = baseModelOffset.z;
+
+      // カメラ位置・注視点の更新
+      const camY = baseCameraHeight + params.cameraY;
+      const targetY = baseTargetHeight + params.targetY;
+      camera.position.set(0, camY, params.zoom);
+      camera.lookAt(0, targetY, 0);
+
+      // 描画（静止画なので1回だけレンダリング）
+      renderer.render(scene, camera);
+      window.renderDone = true;
+    }
+
+    // --- 6. モデル読み込み ---
+    const loader = new GLTFLoader();
+    const safeFileName = modelFile.split('/').pop();
+
+    loader.load(
+      `${basePath}${safeFileName}`,
+      (gltf) => {
+        loadedModel = gltf.scene;
+        scene.add(loadedModel);
+
+        // 初期ボーン回転の保存
+        loadedModel.traverse((obj) => {
+          if (obj.isBone) {
+            obj.userData.initRotation = obj.rotation.clone();
+          }
+        });
+
+        // バウンディングボックスから基準位置と最適距離を算出
+        const box = new THREE.Box3().setFromObject(loadedModel);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+
+        baseModelOffset.set(-center.x, -box.min.y, -center.z);
+        const height = Math.max(size.y, 0.5);
+        baseTargetHeight = height * 0.55;
+        baseCameraHeight = height * 0.6;
+
+        // zoomがURLで指定されていなければ最適距離をセット
+        if (params.zoom === null) {
+          const aspect = window.innerHeight > 0 ? window.innerWidth / window.innerHeight : 1;
+          const fovRad = THREE.MathUtils.degToRad(camera.fov);
+          const distY = (size.y / 2) / Math.tan(fovRad / 2);
+          const distX = (size.x / 2) / (Math.tan(fovRad / 2) * aspect);
+          params.zoom = parseFloat((Math.max(distY, distX) * 1.35).toFixed(2));
+        }
+
+        applyPoseAndRender();
+      },
+      undefined,
+      (error) => {
+        console.error('GLB読み込みエラー:', error);
+      }
+    );
+
+    // --- 7. リサイズ対応 ---
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      applyPoseAndRender();
+    });
+  </script>
+</body>
+</html>
