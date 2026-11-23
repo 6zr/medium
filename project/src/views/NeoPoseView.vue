@@ -140,14 +140,33 @@
       ></v-select>
 
       <v-divider class="my-4"></v-divider>
-      <v-subheader>Debug Tools</v-subheader>
+      <v-subheader>Stage & Display</v-subheader>
+      <v-select
+        v-model="selectedBg"
+        :items="bgStyles"
+        item-text="text"
+        item-value="value"
+        label="ステージ背景"
+        outlined
+        dense
+        prepend-inner-icon="mdi-checkerboard"
+        @change="applyStageStyle"
+        class="mb-2"
+      ></v-select>
       <v-switch
-              v-model="params.showGrid"
-              label="ガイド線を表示 (RGB)"
-              color="success"
-              hide-details
-              class="ma-0 pa-0"
-              ></v-switch> 
+        v-model="params.showStageGrid"
+        label="トレモグリッドを表示"
+        color="info"
+        hide-details
+        class="ma-0 pa-0 mb-2"
+      ></v-switch>
+      <v-switch
+        v-model="params.showAxes"
+        label="RGB座標軸を表示"
+        color="success"
+        hide-details
+        class="ma-0 pa-0"
+      ></v-switch>
     </v-navigation-drawer>
 
     <div class="bottom-controls">
@@ -192,7 +211,7 @@
 </style>
 
 <script lang="ts">
-import { Component, Vue } from 'vue-property-decorator';
+import { Component, Vue, Watch } from 'vue-property-decorator';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
 
@@ -215,12 +234,27 @@ export default class PoseSimulator extends Vue {
     private selectedModel: string = 'neo.glb';
     private isLoadingModel: boolean = false;
 
+    // --- 背景＆ステージ選択 ---
+    private bgStyles = [
+        { text: 'トレモ (The Grid)', value: 'training' },
+        { text: 'ニュートラルグレー', value: 'gray' },
+        { text: 'ライトグレー', value: 'light' },
+        { text: 'ダーク', value: 'dark' }
+    ];
+    private selectedBg: string = 'training';
+
     // --- カメラ＆位置調整用パラメータ ---
     private baseModelOffset: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
     private baseTargetHeight: number = 0.6;
     private baseCameraHeight: number = 0.7;
     private optimalDistance: number = 3.0;
     private isAnimating: boolean = false;
+
+    // --- ステージオブジェクト ---
+    private stageGroup: THREE.Group = new THREE.Group();
+    private floorMesh: THREE.Mesh | null = null;
+    private floorGrid: THREE.GridHelper | null = null;
+    private wallGrid: THREE.GridHelper | null = null;
 
     // --- Audio Nodes ---
     private audioCtx: AudioContext | null = null;
@@ -245,7 +279,8 @@ export default class PoseSimulator extends Vue {
         lean: 0, sideTilt: 0, rot: 0, zoom: 3,
         cameraY: 0, targetY: 0,
         danceSpeed: 2.0,
-        showGrid: true, // ガイド線の初期状態
+        showStageGrid: true,
+        showAxes: true,
         waveform: 'sine',
         frozen: {
             tilt: false, rArm: false, lArm: false, rLeg: false, lLeg: false,
@@ -329,18 +364,31 @@ export default class PoseSimulator extends Vue {
         if (!container) return;
 
         this.scene = new THREE.Scene();
-        this.scene.background = new THREE.Color(0x111111);
 
         this.renderer = new THREE.WebGLRenderer({ antialias: true });
         this.renderer.setSize(container.clientWidth, container.clientHeight);
         this.renderer.setPixelRatio(window.devicePixelRatio);
         container.appendChild(this.renderer.domElement);
 
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
-        this.scene.add(ambientLight);
-        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
-        directionalLight.position.set(1, 2, 3);
-        this.scene.add(directionalLight);
+        // --- ライティング（黒いモデルも輪郭が際立つ格ゲー仕様） ---
+        // 1. 環境光＆天・地反射光
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x3d4452, 0.75);
+        this.scene.add(hemiLight);
+
+        // 2. メインキーライト（正面右上）
+        const mainLight = new THREE.DirectionalLight(0xffffff, 0.85);
+        mainLight.position.set(2, 4, 3);
+        this.scene.add(mainLight);
+
+        // 3. リムライト（背面左上からのエッジハイライト：黒い体の輪郭をくっきり際立たせる）
+        const rimLight = new THREE.DirectionalLight(0x8cd3ff, 0.75);
+        rimLight.position.set(-2, 3, -3);
+        this.scene.add(rimLight);
+
+        // 4. フィルライト（正面左下からの補助光：暗部をソフトに補正）
+        const fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
+        fillLight.position.set(-2, 1, 2);
+        this.scene.add(fillLight);
 
         this.camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
         this.camera.position.set(0, 1.2, 3);
@@ -349,11 +397,73 @@ export default class PoseSimulator extends Vue {
         this.axesHelper = new THREE.AxesHelper(5);
         this.scene.add(this.axesHelper);
 
+        // トレモステージの初期化
+        this.initStage();
+
         this.loadModel(this.selectedModel);
 
         if (!this.isAnimating) {
             this.isAnimating = true;
             this.animate();
+        }
+    }
+
+    private initStage() {
+        this.scene.add(this.stageGroup);
+
+        // 床プレーン (背景と同化しつつ微細な質感を出す)
+        const floorGeo = new THREE.PlaneGeometry(60, 60);
+        const floorMat = new THREE.MeshBasicMaterial({ color: 0x21252d, depthWrite: true });
+        this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
+        this.floorMesh.rotation.x = -Math.PI / 2;
+        this.floorMesh.position.y = -0.01;
+        this.stageGroup.add(this.floorMesh);
+
+        // 床グリッド (トレモの床マス目：主軸ネオンシアン、一般マス目ダークスレート)
+        this.floorGrid = new THREE.GridHelper(60, 60, 0x00e5ff, 0x3d4756);
+        this.floorGrid.position.y = 0;
+        this.stageGroup.add(this.floorGrid);
+
+        // 壁グリッド (格ゲーの背面ウォールグリッド)
+        this.wallGrid = new THREE.GridHelper(60, 60, 0x00e5ff, 0x303743);
+        this.wallGrid.rotation.x = Math.PI / 2;
+        this.wallGrid.position.set(0, 30, -10);
+        this.stageGroup.add(this.wallGrid);
+
+        this.applyStageStyle();
+    }
+
+    public applyStageStyle() {
+        if (!this.scene) return;
+
+        if (this.selectedBg === 'training') {
+            const bgCol = 0x272c35;
+            this.scene.background = new THREE.Color(bgCol);
+            this.scene.fog = new THREE.Fog(bgCol, 10, 40);
+            if (this.floorMesh) (this.floorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x20242c);
+            if (this.floorGrid) this.floorGrid.visible = true;
+            if (this.wallGrid) this.wallGrid.visible = true;
+        } else if (this.selectedBg === 'gray') {
+            const bgCol = 0x4a515c;
+            this.scene.background = new THREE.Color(bgCol);
+            this.scene.fog = new THREE.Fog(bgCol, 15, 50);
+            if (this.floorMesh) (this.floorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x3e444f);
+            if (this.floorGrid) this.floorGrid.visible = true;
+            if (this.wallGrid) this.wallGrid.visible = false;
+        } else if (this.selectedBg === 'light') {
+            const bgCol = 0x88909b;
+            this.scene.background = new THREE.Color(bgCol);
+            this.scene.fog = new THREE.Fog(bgCol, 15, 50);
+            if (this.floorMesh) (this.floorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x7a828d);
+            if (this.floorGrid) this.floorGrid.visible = true;
+            if (this.wallGrid) this.wallGrid.visible = false;
+        } else { // dark
+            const bgCol = 0x111317;
+            this.scene.background = new THREE.Color(bgCol);
+            this.scene.fog = new THREE.Fog(bgCol, 10, 35);
+            if (this.floorMesh) (this.floorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x0e1014);
+            if (this.floorGrid) this.floorGrid.visible = true;
+            if (this.wallGrid) this.wallGrid.visible = false;
         }
     }
 
@@ -414,6 +524,18 @@ export default class PoseSimulator extends Vue {
         const distX = (size.x / 2) / (Math.tan(fovRad / 2) * aspect);
         this.optimalDistance = Math.max(distY, distX) * 1.35;
 
+        // モデルのサイズに合わせて壁グリッドの位置とフォグ距離を自動調整
+        if (this.wallGrid) {
+            const wallZ = -Math.max(6, this.optimalDistance * 1.3);
+            this.wallGrid.position.set(0, 30, wallZ);
+        }
+        if (this.scene && this.scene.fog) {
+            const fogNear = Math.max(8, this.optimalDistance * 1.2);
+            const fogFar = Math.max(30, this.optimalDistance * 4.0);
+            (this.scene.fog as THREE.Fog).near = fogNear;
+            (this.scene.fog as THREE.Fog).far = fogFar;
+        }
+
         // ズームやカメラ高さの調整レンジをモデルの大きさに合わせて更新
         this.ranges.zoom.min = Math.max(0.5, parseFloat((this.optimalDistance * 0.25).toFixed(1)));
         this.ranges.zoom.max = parseFloat((this.optimalDistance * 3.0).toFixed(1));
@@ -440,9 +562,16 @@ export default class PoseSimulator extends Vue {
         this.current.targetY = 0;
     }
 
+    @Watch('isDancing')
+    onDancingChange(val: boolean) {
+        if (val) {
+            this.lastPoseChangeTime = Date.now() / 1000;
+        }
+    }
+
     public toggleDance() {
         this.isDancing = !this.isDancing;
-        if (this.isDancing) this.lastPoseChangeTime = 0;
+        if (this.isDancing) this.lastPoseChangeTime = Date.now() / 1000;
     }
 
     public randomize() {
@@ -582,12 +711,25 @@ export default class PoseSimulator extends Vue {
         // console.log("Looping...");
         requestAnimationFrame(this.animate);
 
+        // シンセサイザーがOFFでもダンスモード単独で自動ポーズ変更が動作するようにする
+        if (this.isDancing && !this.isAudioEnabled) {
+            const now = Date.now() / 1000;
+            if (now - this.lastPoseChangeTime > this.params.danceSpeed) {
+                this.randomize();
+                this.lastPoseChangeTime = now;
+            }
+        }
+
         this.updateLerp();
         this.updateBones();
         this.scheduler();
 
+        if (this.stageGroup) {
+            this.stageGroup.visible = this.params.showStageGrid;
+        }
+
         if (this.axesHelper) {
-            this.axesHelper.visible = this.params.showGrid;
+            this.axesHelper.visible = this.params.showAxes;
         }
 
         if (this.renderer && this.scene && this.camera) {
