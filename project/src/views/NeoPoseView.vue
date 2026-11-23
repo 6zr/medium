@@ -32,6 +32,23 @@
       </div>
       
       <v-divider class="mb-4"></v-divider>
+
+      <v-subheader>3D Model</v-subheader>
+      <v-select
+        v-model="selectedModel"
+        :items="modelOptions"
+        item-text="text"
+        item-value="value"
+        label="モデル選択"
+        outlined
+        dense
+        prepend-inner-icon="mdi-account"
+        @change="changeModel"
+        :loading="isLoadingModel"
+        class="mb-2"
+      ></v-select>
+
+      <v-divider class="mb-4"></v-divider>
     
       <v-subheader>Body Controls</v-subheader>
       
@@ -81,6 +98,13 @@
           class="ml-2"
         >
           <v-icon small>{{ params.frozen[key] ? 'mdi-lock' : 'mdi-lock-open-variant' }}</v-icon>
+        </v-btn>
+      </div>
+
+      <div class="d-flex justify-center my-2">
+        <v-btn small text color="primary" @click="resetCameraFit">
+          <v-icon small left>mdi-image-filter-center-focus</v-icon>
+          カメラ位置をモデルにフィット
         </v-btn>
       </div>
     
@@ -181,6 +205,23 @@ export default class PoseSimulator extends Vue {
     private lastPoseChangeTime: number = 0;
     private drawer: boolean = false; // 初期状態はメニューを閉じておく
 
+    // --- モデル選択 ---
+    private modelOptions = [
+        { text: 'ネオ (neo.glb)', value: 'neo.glb' },
+        { text: 'アベマ (abema_proto.glb)', value: 'abema_proto.glb' },
+        { text: 'クマ (bear_claude.glb)', value: 'bear_claude.glb' },
+        { text: 'トナカイ (tonakai.glb)', value: 'tonakai.glb' }
+    ];
+    private selectedModel: string = 'neo.glb';
+    private isLoadingModel: boolean = false;
+
+    // --- カメラ＆位置調整用パラメータ ---
+    private baseModelOffset: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
+    private baseTargetHeight: number = 0.6;
+    private baseCameraHeight: number = 0.7;
+    private optimalDistance: number = 3.0;
+    private isAnimating: boolean = false;
+
     // --- Audio Nodes ---
     private audioCtx: AudioContext | null = null;
     private masterGain: GainNode | null = null;
@@ -201,19 +242,23 @@ export default class PoseSimulator extends Vue {
     // --- スライダーの目標値 (v-modelと連動) ---
     private params: any = {
         tilt: 0, rArm: 0, lArm: 0, rLeg: 0, lLeg: 0,
-        lean: 0, sideTilt: 0, rot: 0, zoom: 3, danceSpeed: 2.0,
+        lean: 0, sideTilt: 0, rot: 0, zoom: 3,
+        cameraY: 0, targetY: 0,
+        danceSpeed: 2.0,
         showGrid: true, // ガイド線の初期状態
         waveform: 'sine',
         frozen: {
             tilt: false, rArm: false, lArm: false, rLeg: false, lLeg: false,
-            lean: false, sideTilt: false, rot: false, zoom: false
+            lean: false, sideTilt: false, rot: false, zoom: false,
+            cameraY: false, targetY: false
         }
     };
 
     // --- 描画用の現在値 (Lerpで目標値に近づく) ---
     private current: any = {
         tilt: 0, rArm: 0, lArm: 0, rLeg: 0, lLeg: 0,
-        lean: 0, sideTilt: 0, rot: 0, zoom: 3
+        lean: 0, sideTilt: 0, rot: 0, zoom: 3,
+        cameraY: 0, targetY: 0
     };
 
     // --- UI設定データ ---
@@ -229,7 +274,9 @@ export default class PoseSimulator extends Vue {
 
     private sceneControls: any = {
         rot: '全体回転',
-        zoom: 'ズーム'
+        zoom: 'ズーム',
+        cameraY: 'カメラ高さ',
+        targetY: '視点の高さ'
     };
 
     private ranges: any = {
@@ -241,7 +288,9 @@ export default class PoseSimulator extends Vue {
         lean: { min: -30, max: 30 },
         sideTilt: { min: -20, max: 20 },
         rot: { min: 0, max: 360 },
-        zoom: { min: 1, max: 10, step: 0.1 },
+        zoom: { min: 0.5, max: 10, step: 0.1 },
+        cameraY: { min: -2, max: 2, step: 0.05 },
+        targetY: { min: -2, max: 2, step: 0.05 },
         danceSpeed: { min: 0.5, max: 5.0, step: 0.1 }
     };
 
@@ -255,7 +304,7 @@ export default class PoseSimulator extends Vue {
     // --- Computed ---
     get currentURL(): string {
         const p = this.params;
-        return `?tilt=${p.tilt}&rArm=${p.rArm}&lArm=${p.lArm}&rLeg=${p.rLeg}&lLeg=${p.lLeg}&lean=${p.lean}&sideTilt=${p.sideTilt}&rot=${p.rot}&zoom=${p.zoom}`;
+        return `?model=${this.selectedModel}&tilt=${p.tilt}&rArm=${p.rArm}&lArm=${p.lArm}&rLeg=${p.rLeg}&lLeg=${p.lLeg}&lean=${p.lean}&sideTilt=${p.sideTilt}&rot=${p.rot}&zoom=${p.zoom}&cameraY=${p.cameraY}&targetY=${p.targetY}`;
     }
 
     get danceBtnStyle() {
@@ -276,55 +325,119 @@ export default class PoseSimulator extends Vue {
 
     // --- Methods ---
     private initThree() {
-        // $el ではなく、ref で指定した div を取得する
         const container = this.$refs.threeContainer as HTMLElement;
         if (!container) return;
 
         this.scene = new THREE.Scene();
-        this.scene.background = new THREE.Color(0x111111); // これで「黒」になるはず
+        this.scene.background = new THREE.Color(0x111111);
 
         this.renderer = new THREE.WebGLRenderer({ antialias: true });
         this.renderer.setSize(container.clientWidth, container.clientHeight);
         this.renderer.setPixelRatio(window.devicePixelRatio);
-
-        // 指定した div の中に Canvas を入れる
         container.appendChild(this.renderer.domElement);
 
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.9); // 環境光
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
         this.scene.add(ambientLight);
-        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6); // 太陽光
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
         directionalLight.position.set(1, 2, 3);
         this.scene.add(directionalLight);
 
         this.camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
         this.camera.position.set(0, 1.2, 3);
-        this.camera.lookAt(0, 0.3, 0); // 視点を胸のあたりに固定
+        this.camera.lookAt(0, 0.6, 0);
 
         this.axesHelper = new THREE.AxesHelper(5);
         this.scene.add(this.axesHelper);
 
-        // 4. モデル読み込み
+        this.loadModel(this.selectedModel);
+
+        if (!this.isAnimating) {
+            this.isAnimating = true;
+            this.animate();
+        }
+    }
+
+    public changeModel(filename: string) {
+        this.loadModel(filename);
+    }
+
+    private loadModel(filename: string) {
+        this.isLoadingModel = true;
+
+        if (this.model) {
+            this.scene.remove(this.model);
+            this.model = null;
+        }
+
         const loader = new GLTFLoader();
-        loader.load('https://6zr.github.io/medium/resources/glb/character_base.glb', (gltf) => {
+        const url = `${process.env.BASE_URL}resources/glb/${filename}`;
+
+        loader.load(url, (gltf) => {
             this.model = gltf.scene;
-
             this.scene.add(this.model);
-            console.log("モデル読み込み成功！", this.model);
 
-            // モデルを原点(0,0,0)に強制配置
-            this.model.position.set(0, 0, 0);
-
+            this.initialRotations.clear();
             this.model.traverse((obj: any) => {
-                // ここで空だった initialRotations に名前とポーズをセット！
-                this.initialRotations.set(obj.name, obj.rotation.clone());
+                if (obj.isBone) {
+                    this.initialRotations.set(obj.name, obj.rotation.clone());
+                }
             });
 
-            // ボーン初期化...
-            this.animate();
-
+            this.fitModelCamera(this.model);
+            this.isLoadingModel = false;
         }, undefined, (error) => {
             console.error("モデル読み込みエラー:", error);
+            this.isLoadingModel = false;
         });
+    }
+
+    private fitModelCamera(model: THREE.Group) {
+        // モデル全体のバウンディングボックスを計算
+        const box = new THREE.Box3().setFromObject(model);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+
+        // モデルの足を地面(Y=0)に合わせ、水平方向(X,Z)を中心(0,0)に移動するベースオフセット
+        this.baseModelOffset.set(-center.x, -box.min.y, -center.z);
+        model.position.copy(this.baseModelOffset);
+
+        const height = Math.max(size.y, 0.5);
+        this.baseTargetHeight = height * 0.55;
+        this.baseCameraHeight = height * 0.6;
+
+        // カメラ画角とアスペクト比からモデル全体が収まる距離を計算
+        const container = this.$refs.threeContainer as HTMLElement;
+        const aspect = container && container.clientHeight > 0 ? (container.clientWidth / container.clientHeight) : 1;
+        const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
+
+        const distY = (size.y / 2) / Math.tan(fovRad / 2);
+        const distX = (size.x / 2) / (Math.tan(fovRad / 2) * aspect);
+        this.optimalDistance = Math.max(distY, distX) * 1.35;
+
+        // ズームやカメラ高さの調整レンジをモデルの大きさに合わせて更新
+        this.ranges.zoom.min = Math.max(0.5, parseFloat((this.optimalDistance * 0.25).toFixed(1)));
+        this.ranges.zoom.max = parseFloat((this.optimalDistance * 3.0).toFixed(1));
+        this.ranges.zoom.step = parseFloat((this.optimalDistance * 0.05).toFixed(2));
+
+        const heightRange = parseFloat((height * 0.8).toFixed(1));
+        this.ranges.cameraY.min = -heightRange;
+        this.ranges.cameraY.max = heightRange;
+        this.ranges.cameraY.step = parseFloat((heightRange * 0.05).toFixed(2));
+
+        this.ranges.targetY.min = -heightRange;
+        this.ranges.targetY.max = heightRange;
+        this.ranges.targetY.step = parseFloat((heightRange * 0.05).toFixed(2));
+
+        this.resetCameraFit();
+    }
+
+    public resetCameraFit() {
+        this.params.zoom = parseFloat(this.optimalDistance.toFixed(1));
+        this.params.cameraY = 0;
+        this.params.targetY = 0;
+        this.current.zoom = this.params.zoom;
+        this.current.cameraY = 0;
+        this.current.targetY = 0;
     }
 
     public toggleDance() {
@@ -333,8 +446,9 @@ export default class PoseSimulator extends Vue {
     }
 
     public randomize() {
+        const excludeKeys = ['danceSpeed', 'cameraY', 'targetY'];
         Object.keys(this.ranges).forEach((key: string) => {
-            if (key === 'danceSpeed') return;
+            if (excludeKeys.includes(key)) return;
             if (this.params.frozen && this.params.frozen[key]) return; // 固定されている場合はスキップ
             const r = this.ranges[key];
             const val = Math.random() * (r.max - r.min) + r.min;
@@ -500,32 +614,46 @@ export default class PoseSimulator extends Vue {
                 const init = this.initialRotations.get(obj.name)!;
                 obj.rotation.copy(init);
 
-                if (obj.name === 'ボーン003') obj.rotation.z += toRad(c.tilt);
-                if (obj.name === 'ボーン006R') obj.rotation.z += toRad(c.rArm);
-                if (obj.name === 'ボーン006L') obj.rotation.z += toRad(-c.lArm);
-                if (obj.name === 'ボーン009R') obj.rotation.x += toRad(c.rLeg);
-                if (obj.name === 'ボーン009L') obj.rotation.x += toRad(c.lLeg);
-                if (obj.name === 'ボーン002') obj.rotation.x += toRad(c.lean * 0.6);
-                if (obj.name === 'ボーン001') {
+                // ドット区切り (ボーン.003 など) でもマッチするように正規化
+                const normName = obj.name.replace(/\./g, '');
+
+                if (normName === 'ボーン003') obj.rotation.z += toRad(c.tilt);
+                if (normName === 'ボーン006R') obj.rotation.z += toRad(c.rArm);
+                if (normName === 'ボーン006L') obj.rotation.z += toRad(-c.lArm);
+                if (normName === 'ボーン009R') obj.rotation.x += toRad(c.rLeg);
+                if (normName === 'ボーン009L') obj.rotation.x += toRad(c.lLeg);
+                if (normName === 'ボーン002') obj.rotation.x += toRad(c.lean * 0.6);
+                if (normName === 'ボーン001') {
                     obj.rotation.x += toRad(c.lean * 0.4);
                     obj.rotation.z += toRad(c.sideTilt);
                 }
             }
         });
 
-        // モデル全体の変形・位置補正
+        // モデル全体の変形・位置補正（モデル自動フィットのベースオフセットに加算）
         this.model.rotation.y = toRad(c.rot);
         this.model.rotation.z = toRad(c.sideTilt);
-        this.model.position.y = Math.abs(c.sideTilt) * 0.02; // 足の埋まり防止
-        this.model.position.x = toRad(c.sideTilt) * -0.5;    // 重心移動
-        this.camera.position.z = c.zoom;
+        this.model.position.x = this.baseModelOffset.x + (toRad(c.sideTilt) * -0.5);
+        this.model.position.y = this.baseModelOffset.y + (Math.abs(c.sideTilt) * 0.02);
+        this.model.position.z = this.baseModelOffset.z;
+
+        // カメラ位置・注視点の更新
+        if (this.camera) {
+            const camY = this.baseCameraHeight + c.cameraY;
+            const targetY = this.baseTargetHeight + c.targetY;
+            this.camera.position.set(0, camY, c.zoom);
+            this.camera.lookAt(0, targetY, 0);
+        }
     }
 
     private onWindowResize() {
-        if (!this.camera || !this.renderer) return;
-        this.camera.aspect = window.innerWidth / window.innerHeight;
+        const container = this.$refs.threeContainer as HTMLElement;
+        if (!this.camera || !this.renderer || !container) return;
+        const width = container.clientWidth || window.innerWidth;
+        const height = container.clientHeight || window.innerHeight;
+        this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
-        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.setSize(width, height);
     }
 }
 </script>
