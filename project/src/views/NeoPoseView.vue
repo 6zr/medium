@@ -389,6 +389,7 @@ export default class PoseSimulator extends Vue {
         this.renderer.setSize(container.clientWidth, container.clientHeight);
         this.renderer.setPixelRatio(window.devicePixelRatio);
         container.appendChild(this.renderer.domElement);
+        this.setupViewDrag(this.renderer.domElement);
 
         // --- ライティング（黒いモデルも輪郭が際立つ格ゲー仕様） ---
         // 1. 環境光＆天・地反射光
@@ -495,6 +496,50 @@ export default class PoseSimulator extends Vue {
         this.loadModel(filename);
     }
 
+    // ドラッグで視点操作: 横=全体回転、縦=カメラ高さ（スライダーと連動）
+    private setupViewDrag(el: HTMLElement) {
+        el.style.touchAction = 'none';
+        el.style.cursor = 'grab';
+        let lastX = 0;
+        let lastY = 0;
+        let dragging = false;
+
+        el.addEventListener('pointerdown', (e: PointerEvent) => {
+            dragging = true;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            el.setPointerCapture(e.pointerId);
+            el.style.cursor = 'grabbing';
+        });
+        el.addEventListener('pointermove', (e: PointerEvent) => {
+            if (!dragging) return;
+            const dx = e.clientX - lastX;
+            const dy = e.clientY - lastY;
+            lastX = e.clientX;
+            lastY = e.clientY;
+
+            if (!this.params.frozen.rot) {
+                // 0〜360でループさせる。currentも同じだけずらして逆回転を防ぐ
+                const next = this.params.rot + dx * 0.5;
+                const wrapped = ((next % 360) + 360) % 360;
+                this.current.rot += wrapped - next;
+                this.params.rot = wrapped;
+            }
+            if (!this.params.frozen.cameraY) {
+                const r = this.ranges.cameraY;
+                const span = r.max - r.min;
+                this.params.cameraY = Math.min(r.max, Math.max(r.min, this.params.cameraY + dy * span * 0.003));
+            }
+        });
+        const end = (e: PointerEvent) => {
+            dragging = false;
+            el.style.cursor = 'grab';
+            if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+        };
+        el.addEventListener('pointerup', end);
+        el.addEventListener('pointercancel', end);
+    }
+
     // モデルごとの範囲を既定値から作り直し、現在値を範囲内に収める
     private applyModelRanges(filename: string) {
         const overrides = MODEL_RANGES[filename] || {};
@@ -582,9 +627,11 @@ export default class PoseSimulator extends Vue {
         this.ranges.zoom.step = parseFloat((this.optimalDistance * 0.05).toFixed(2));
 
         const heightRange = parseFloat((height * 0.8).toFixed(1));
-        this.ranges.cameraY.min = -heightRange;
-        this.ranges.cameraY.max = heightRange;
-        this.ranges.cameraY.step = parseFloat((heightRange * 0.05).toFixed(2));
+        // カメラ高さは真上近くまで上げられるよう、他より広めにとる
+        const camRange = parseFloat((height * 2.5).toFixed(1));
+        this.ranges.cameraY.min = -camRange;
+        this.ranges.cameraY.max = camRange;
+        this.ranges.cameraY.step = parseFloat((camRange * 0.05).toFixed(2));
 
         this.ranges.targetY.min = -heightRange;
         this.ranges.targetY.max = heightRange;
