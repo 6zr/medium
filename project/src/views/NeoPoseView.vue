@@ -215,6 +215,25 @@ import { Component, Vue, Watch } from 'vue-property-decorator';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
 
+// 体パラメータ(bodyControls)の既定スライダー範囲
+const DEFAULT_BODY_RANGES: { [key: string]: { min: number; max: number } } = {
+    tilt: { min: -45, max: 45 },
+    rArm: { min: -30, max: 110 },
+    lArm: { min: -30, max: 110 },
+    rLeg: { min: -40, max: 40 },
+    lLeg: { min: -40, max: 40 },
+    lean: { min: -30, max: 30 },
+    sideTilt: { min: -20, max: 20 }
+};
+
+// モデルごとの範囲の上書き(書いたキーの min/max だけ差し替え)
+const MODEL_RANGES: { [file: string]: { [key: string]: { min?: number; max?: number } } } = {
+    'real.glb': {
+        rArm: { min: -70, max: 70 },
+        lArm: { min: -70, max: 70 }
+    }
+};
+
 @Component
 export default class PoseSimulator extends Vue {
     // --- UI状態 ---
@@ -229,7 +248,8 @@ export default class PoseSimulator extends Vue {
         { text: 'ネオ (neo.glb)', value: 'neo.glb' },
         { text: 'アベマ (abema_proto.glb)', value: 'abema_proto.glb' },
         { text: 'クマ (bear_claude.glb)', value: 'bear_claude.glb' },
-        { text: 'トナカイ (tonakai.glb)', value: 'tonakai.glb' }
+        { text: 'トナカイ (tonakai.glb)', value: 'tonakai.glb' },
+        { text: 'リアル (real.glb)', value: 'real.glb' }
     ];
     private selectedModel: string = 'neo.glb';
     private isLoadingModel: boolean = false;
@@ -413,8 +433,10 @@ export default class PoseSimulator extends Vue {
 
         // 床プレーン (背景と同化しつつ微細な質感を出す)
         const floorGeo = new THREE.PlaneGeometry(60, 60);
-        const floorMat = new THREE.MeshBasicMaterial({ color: 0x21252d, depthWrite: true });
+        // 床はモデルより先に描き、深度を書かない（ポーズで床下に入った部分が隠れて消えるのを防ぐ）
+        const floorMat = new THREE.MeshBasicMaterial({ color: 0x21252d, depthWrite: false });
         this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
+        this.floorMesh.renderOrder = -2;
         this.floorMesh.rotation.x = -Math.PI / 2;
         this.floorMesh.position.y = -0.01;
         this.stageGroup.add(this.floorMesh);
@@ -422,6 +444,8 @@ export default class PoseSimulator extends Vue {
         // 床グリッド (トレモの床マス目：主軸ネオンシアン、一般マス目ダークスレート)
         this.floorGrid = new THREE.GridHelper(60, 60, 0x00e5ff, 0x3d4756);
         this.floorGrid.position.y = 0;
+        this.floorGrid.renderOrder = -1;
+        (this.floorGrid.material as THREE.Material).depthWrite = false;
         this.stageGroup.add(this.floorGrid);
 
         // 壁グリッド (格ゲーの背面ウォールグリッド)
@@ -471,8 +495,21 @@ export default class PoseSimulator extends Vue {
         this.loadModel(filename);
     }
 
+    // モデルごとの範囲を既定値から作り直し、現在値を範囲内に収める
+    private applyModelRanges(filename: string) {
+        const overrides = MODEL_RANGES[filename] || {};
+        Object.keys(this.bodyControls).forEach((key: string) => {
+            const r = { ...DEFAULT_BODY_RANGES[key], ...(overrides[key] || {}) };
+            this.$set(this.ranges, key, r);
+            [this.params, this.current].forEach((target: any) => {
+                target[key] = Math.min(r.max, Math.max(r.min, target[key]));
+            });
+        });
+    }
+
     private loadModel(filename: string) {
         this.isLoadingModel = true;
+        this.applyModelRanges(filename);
 
         if (this.model) {
             this.scene.remove(this.model);
@@ -521,8 +558,11 @@ export default class PoseSimulator extends Vue {
         const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
 
         const distY = (size.y / 2) / Math.tan(fovRad / 2);
-        const distX = (size.x / 2) / (Math.tan(fovRad / 2) * aspect);
-        this.optimalDistance = Math.max(distY, distX) * 1.35;
+        // 全体回転でも収まるよう、水平方向は x/z の大きい方を使い、手前側の奥行き分だけカメラを引く
+        const halfDepth = size.z / 2;
+        const horizontal = Math.max(size.x, size.z) / 2;
+        const distX = horizontal / (Math.tan(fovRad / 2) * aspect);
+        this.optimalDistance = (Math.max(distY, distX) + halfDepth) * 1.35;
 
         // モデルのサイズに合わせて壁グリッドの位置とフォグ距離を自動調整
         if (this.wallGrid) {
