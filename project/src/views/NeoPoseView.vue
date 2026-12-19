@@ -231,6 +231,10 @@ const MODEL_RANGES: { [file: string]: { [key: string]: { min?: number; max?: num
     'real.glb': {
         rArm: { min: -70, max: 70 },
         lArm: { min: -70, max: 70 }
+    },
+    'real_color.glb': {
+        rArm: { min: -70, max: 70 },
+        lArm: { min: -70, max: 70 }
     }
 };
 
@@ -249,7 +253,8 @@ export default class PoseSimulator extends Vue {
         { text: 'アベマ (abema_proto.glb)', value: 'abema_proto.glb' },
         { text: 'クマ (bear_claude.glb)', value: 'bear_claude.glb' },
         { text: 'トナカイ (tonakai.glb)', value: 'tonakai.glb' },
-        { text: 'リアル (real.glb)', value: 'real.glb' }
+        { text: 'リアル (real.glb)', value: 'real.glb' },
+        { text: 'リアル・カラー (real_color.glb)', value: 'real_color.glb' }
     ];
     private selectedModel: string = 'neo.glb';
     private isLoadingModel: boolean = false;
